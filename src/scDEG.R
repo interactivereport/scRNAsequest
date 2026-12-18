@@ -14,9 +14,9 @@ sparse_batch_apply <- function(X,MARGIN,FUN,shortLab="",...){
       message(shortLab,": step ",step)
       Xres <- bplapply(stepPair,function(step,marg,oneFun){
         if(marg==1){
-          A <- apply(X[step[1]:step[2],],MARGIN,FUN)#,...
+          A <- apply(X[step[1]:step[2],,drop=FALSE],MARGIN,FUN)#,...
         }else if(marg==2){
-          A = apply(X[,step[1]:step[2]],MARGIN,FUN)#,...
+          A = apply(X[,step[1]:step[2],drop=FALSE],MARGIN,FUN)#,...
         }else{
           stop("unknown MARGIN: ",MARGIN)
         }
@@ -36,7 +36,8 @@ sparse_batch_apply <- function(X,MARGIN,FUN,shortLab="",...){
       step <- -1
     },
     error=function(cond){
-      step <- floor(step/2)
+      message(shortLab," error: ",conditionMessage(cond))
+      step <<- floor(step/2)
       message("reduce step: ",step)
     })
   }

@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Run an scRNAsequest command inside the Docker image, as if it were installed locally.
+#
+#   scrnasequest-docker scAnalyzer config.yml
+#   scrnasequest-docker scDEG config.yml
+#
+# Settings (environment variables):
+#   SCRNASEQUEST_SYS          path to sys.yml on this machine (required by most commands)
+#   SCRNASEQUEST_IMAGE        image to run (default: scrnasequest_seurat5)
+#   SCRNASEQUEST_MOUNTS       extra host folders to mount at the same path, separated by ':'
+#                             (the current folder is always mounted)
+#   SCRNASEQUEST_GPU          set to 1 to pass --gpus all (CellBender)
+#   SCRNASEQUEST_DOCKER_ARGS  any other `docker run` options, e.g. "--cpus 8 --memory 64g"
+#   SCRNASEQUEST_WAIT         seconds to wait before starting, so you can press Ctrl+C (default: 5; 0 = no wait)
+set -e
+
+tools=(
+  "scAnalyzer    QC, integration, clustering and reference annotation; then builds the report"
+  "scDEG         differential expression analysis"
+  "scRef         build a reference for cell type annotation"
+  "scReport      build the bookdown report of a finished scAnalyzer run"
+  "scRMambient   remove ambient RNA with CellBender (takes a sample sheet csv)"
+  "scTool        utilities for h5ad files"
+  "sc2celldepot  convert external results (Seurat rds, h5ad) to h5ad for CellDepot"
+)
+
+if [[ $# -eq 0 || "$1" == "-h" || "$1" == "--help" ]]; then
+  sed -n '2,/^[^#]/{/^#/p}' "$0" | sed 's/^# \{0,1\}//'
+  echo
+  echo "Available tools (run one with no arguments to see its usage):"
+  for t in "${tools[@]}"; do echo "  $t"; done
+  exit 0
+fi
+
+image="${SCRNASEQUEST_IMAGE:-scrnasequest_seurat5}"
+args=(--rm --init --user "$(id -u):$(id -g)" -w "$PWD")
+
+# Mount the current folder and any extra folders at the same path, so absolute paths in config files work unchanged.
+# Paths are kept as written (symlinks not resolved, e.g. /share -> /storage/share) because that's how config files refer to them.
+# Folders inside an already-mounted folder are skipped: mounting a parent over a child mount would hide it.
+mounts=("$PWD")
+if [[ -n "$SCRNASEQUEST_MOUNTS" ]]; then
+  IFS=':' read -ra extra <<< "$SCRNASEQUEST_MOUNTS"
+  mounts+=("${extra[@]}")
+fi
+mounted=()
+while IFS= read -r m; do
+  for p in "${mounted[@]}"; do
+    [[ "$m" == "$p" || "$m" == "$p"/* ]] && continue 2
+  done
+  mounted+=("$m")
+  args+=(-v "$(realpath "$m"):$m")
+done < <(for m in "${mounts[@]}"; do [[ -n "$m" ]] && realpath -s "$m"; done | sort -u)
+
+if [[ -n "$SCRNASEQUEST_SYS" ]]; then
+  if [[ ! -f "$SCRNASEQUEST_SYS" ]]; then
+    echo "scrnasequest-docker: SCRNASEQUEST_SYS file not found: $SCRNASEQUEST_SYS" >&2
+    exit 1
+  fi
+  args+=(-v "$(realpath "$SCRNASEQUEST_SYS"):/config/sys.yml:ro")
+fi
+
+[[ "$SCRNASEQUEST_GPU" == "1" ]] && args+=(--gpus all)
+[[ -t 0 && -t 1 ]] && args+=(-it)
+
+# shellcheck disable=SC2206
+[[ -n "$SCRNASEQUEST_DOCKER_ARGS" ]] && args+=($SCRNASEQUEST_DOCKER_ARGS)
+
+# Show the settings and wait before starting, so a wrong setting can be stopped with Ctrl+C.
+wait_s="${SCRNASEQUEST_WAIT:-5}"
+{
+  echo "scrnasequest-docker settings:"
+  printf '  %-25s %s\n' \
+    SCRNASEQUEST_IMAGE "${SCRNASEQUEST_IMAGE:-(not set, using $image)}" \
+    SCRNASEQUEST_SYS "${SCRNASEQUEST_SYS:-(not set, no sys.yml mounted)}" \
+    SCRNASEQUEST_MOUNTS "${SCRNASEQUEST_MOUNTS:-(not set)}" \
+    SCRNASEQUEST_GPU "${SCRNASEQUEST_GPU:-(not set, no GPU)}" \
+    SCRNASEQUEST_DOCKER_ARGS "${SCRNASEQUEST_DOCKER_ARGS:-(not set)}" \
+    SCRNASEQUEST_WAIT "${SCRNASEQUEST_WAIT:-(not set, 5 seconds)}"
+  echo "  folders mounted:          ${mounted[*]}"
+  echo "  command:                  $*"
+} >&2
+if [[ "$wait_s" =~ ^[0-9]+$ && "$wait_s" -gt 0 ]]; then
+  for ((i = wait_s; i > 0; i--)); do
+    printf '\rStarting in %d s (Ctrl+C to cancel) ' "$i" >&2
+    sleep 1
+  done
+  printf '\r%-40s\n' "Starting." >&2
+fi
+
+exec docker run "${args[@]}" "$image" "$@"

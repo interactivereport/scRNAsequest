@@ -1,0 +1,44 @@
+# scRNAsequest image where each pipeline command runs with `docker run` and the container exits when it's done.
+# Build from the repository root:
+#   docker build -f docker/Dockerfile -t scrnasequest_seurat5 .
+FROM debian:bookworm
+
+ENV TZ=America/New_York
+RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
+
+# wget for the conda installer; git for pip installs from GitHub (CellBender in install/CB.sh); patch and binutils (ar) for building RcppPlanc's bundled hwloc
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends wget ca-certificates git patch binutils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Miniforge in /opt (not /root) so the image also works with `docker run --user <uid>:<gid>`
+ENV PATH=$PATH:/opt/conda/bin
+RUN wget -q https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh \
+    && bash Miniforge3-Linux-x86_64.sh -b -p /opt/conda \
+    && rm -f Miniforge3-Linux-x86_64.sh \
+    && conda --version
+
+WORKDIR /opt/scRNAsequest
+
+# Build the conda envs from the install files only, so editing pipeline code doesn't trigger the long env rebuild.
+# The pipeline scripts run with `env -i`, which clears HOME, so src/.env gets a fallback writable HOME for R/matplotlib/numba.
+COPY install.sh ./
+COPY install ./install
+RUN mkdir -p src /opt/envs \
+    && bash install.sh /opt/envs/scRNAsequest \
+    && echo '[[ -n "$HOME" && -w "$HOME" ]] || export HOME=/tmp' >> src/.env \
+    && conda clean -afy \
+    && rm -rf /root/.cache \
+    && chmod -R a+rX /opt/conda /opt/envs
+
+# Pipeline source (src/.env and src/sys.yml are excluded by .dockerignore)
+COPY . .
+# sys.yml is supplied at run time: mount it at /config/sys.yml
+RUN ln -sfn /config/sys.yml src/sys.yml \
+    && install -m 755 docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh \
+    && chmod -R a+rX /opt/scRNAsequest
+
+ENV PATH=$PATH:/opt/scRNAsequest
+
+ENTRYPOINT ["docker-entrypoint.sh"]
+CMD ["scAnalyzer"]
